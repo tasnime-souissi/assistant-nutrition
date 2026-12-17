@@ -210,3 +210,6 @@ svg.graph { width: 100%; height: auto; display: block; }
 @keyframes tourne { to { transform: rotate(360deg); } }
 .vide { text-align: center; color: var(--doux); padding: 10px 0; font-size: .9rem; }
 .espace { height: 8px; }
+.ia-ligne.inconnu input[type=number] { border: 2px solid var(--rouge); }
+button.ecoute { background: var(--rouge); color: #fff; border-color: var(--rouge); animation: pulse 1.2s infinite; }
+@keyframes pulse { 50% { opacity: .7; } }

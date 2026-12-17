@@ -3,7 +3,11 @@
 Application web installable (PWA) pour suivre ses calories et sa prise de poids au quotidien.
 
 - Objectif calorique calculé (formule Mifflin-St Jeor) ou fixé par le médecin
-- Journal des repas : base d'aliments (dont plats tunisiens), photo ou description analysée par l'IA Gemini (clé gratuite saisie dans l'app)
+- Journal des repas : base d'aliments (dont plats tunisiens) ou photo analysée par l'IA Gemini (clé gratuite saisie dans l'app)
+- « Dire » : dictée ou texte libre (« 10 cuillères de couscous et une demi pomme de terre… »), conversion des mesures, recherche web des calories des produits de marque
+- Calories introuvables demandées à l'utilisateur puis retenues dans « Mes aliments »
+- Recherche de produits emballés sur Open Food Facts
+- Objectif de prise de poids réglable, dont un mode Maximum avec montée progressive sur 3 semaines
 - Recommandations de collations selon les calories restantes
 - Rappels de repas et d'eau, export vers Google Agenda
 - Courbe de poids et ajustement de l'objectif

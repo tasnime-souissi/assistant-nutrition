@@ -19,7 +19,7 @@ function etatParDefaut() {
     configure: false,
     profil: {
       prenom: "Tasnim", sexe: "F", age: 23, taille: 175, poidsDepart: 50, poidsCible: 70,
-      activite: 1.375, surplus: 450, cibleManuelle: null, eauObjectif: 8,
+      activite: 1.375, surplus: 900, debutPlan: null, cibleManuelle: null, eauObjectif: 8,
     },
     journal: {},          // { "AAAA-MM-JJ": { repas: [...], eau: 0 } }
     pesees: [],           // [{ date, kg }]
@@ -34,6 +34,7 @@ function etatParDefaut() {
     eau: { actif: true, debut: "09:00", fin: "21:00", intervalle: 2 },
     gemini: { cle: "", modeles: [], modele: "" },
     notifsEnvoyees: {},   // { "AAAA-MM-JJ": ["r1", ...] }
+    mesAliments: [],      // aliments appris : [{ n, p, k, pr, c: "perso" }]
   };
 }
 
@@ -121,9 +122,20 @@ function metabolismeBase() {
   return 10 * poidsActuel() + 6.25 * p.taille - 5 * p.age + (p.sexe === "H" ? 5 : -161);
 }
 function besoinEntretien() { return metabolismeBase() * S.profil.activite; }
+// Mode « Maximum » : le surplus monte par paliers pour laisser le corps et l'appétit s'habituer.
+const MODE_MAX = 750;
+function semainePlan() {
+  if (!S.profil.debutPlan) return 1;
+  return Math.floor((dateDeCle(cleJour()) - dateDeCle(S.profil.debutPlan)) / (7 * 864e5)) + 1;
+}
+function surplusEffectif() {
+  const s = S.profil.surplus;
+  if (s < MODE_MAX) return s;
+  return Math.min(s, 450 + 225 * (semainePlan() - 1));
+}
 function cibleKcal() {
   if (S.profil.cibleManuelle) return S.profil.cibleManuelle;
-  return Math.round((besoinEntretien() + S.profil.surplus) / 50) * 50;
+  return Math.round((besoinEntretien() + surplusEffectif()) / 50) * 50;
 }
 function cibleProt() { return Math.round(1.6 * poidsActuel()); }
 
@@ -187,9 +199,10 @@ function champsProfil(p) {
     </select>
     <label>Rythme de prise de poids</label>
     <select id="f-surplus">
-      ${[[300, "Doux : environ +0,3 kg par semaine"], [450, "Conseillé : environ +0,4 kg par semaine"], [600, "Rapide : environ +0,5 kg par semaine"]]
+      ${[[300, "Doux : environ +0,3 kg par semaine"], [450, "Modéré : environ +0,4 kg par semaine"], [600, "Rapide : environ +0,5 kg par semaine"], [900, "Maximum : environ +0,8 kg par semaine (montée sur 3 semaines)"]]
         .map(([v, t]) => `<option value="${v}" ${p.surplus == v ? "selected" : ""}>${t}</option>`).join("")}
-    </select>`;
+    </select>
+    <p class="petit">Le mode Maximum augmente tes calories par paliers (semaine 1, 2, puis 3). Fais valider ce rythme par ton médecin.</p>`;
 }
 function lireProfil() {
   const n = (id) => parseFloat($(id).value.replace(",", "."));
@@ -201,7 +214,9 @@ function lireProfil() {
   p.poidsDepart = n("#f-poids") || p.poidsDepart;
   p.poidsCible = n("#f-cible") || p.poidsCible;
   p.activite = n("#f-activite");
+  const avant = p.surplus;
   p.surplus = n("#f-surplus");
+  if (!p.debutPlan || (p.surplus >= MODE_MAX && avant < MODE_MAX)) p.debutPlan = cleJour();
 }
 
 function vueAccueil() {
@@ -349,7 +364,7 @@ function lierJour() {
     sauver(); rendre(); toast("Supprimé");
   });
   $$("[data-ajout-rapide]").forEach((b) => b.onclick = () => {
-    const a = ALIMENTS.find((x) => x.n === b.dataset.ajoutRapide);
+    const a = tousAliments().find((x) => x.n === b.dataset.ajoutRapide);
     if (a) ouvrirPortion(a);
   });
   $$("[data-vue-aller]").forEach((b) => b.onclick = () => aller(b.dataset.vueAller));
@@ -372,20 +387,22 @@ function ajouterEntree({ nom, portion, kcal, prot, source = "liste", moment }) {
 function recents() {
   const vus = new Map();
   Object.keys(S.journal).sort().reverse().forEach((k) => S.journal[k].repas.slice().reverse().forEach((r) => {
-    if (r.source === "liste" && !vus.has(r.nom)) vus.set(r.nom, r);
+    if (!vus.has(r.nom)) vus.set(r.nom, r);
   }));
-  return [...vus.values()].slice(0, 6).map((r) => ALIMENTS.find((a) => a.n === r.nom)).filter(Boolean);
+  const base = tousAliments();
+  return [...vus.values()].map((r) => base.find((a) => a.n === r.nom)).filter(Boolean).slice(0, 6);
 }
 
 function normaliser(s) { return s.toLowerCase().normalize("NFD").replace(/[̀-ͯ]/g, ""); }
 
 function listeAliments() {
   const q = normaliser(ui.recherche.trim());
-  let l = ALIMENTS;
+  let l = tousAliments();
   if (ui.categorie !== "tout") l = l.filter((a) => a.c === ui.categorie);
-  if (q) l = ALIMENTS.filter((a) => normaliser(a.n).includes(q));
-  if (!l.length) return `<p class="vide">Aucun aliment trouvé. Essaie « Décrire » ou « Manuel ».</p>`;
-  return l.map((a) => `<button class="aliment" data-aliment="${esc(a.n)}"><span class="nom">${esc(a.n)}${a.boost ? '<span class="badge">boost</span>' : ""}<small>${esc(a.p)} · ${a.pr} g prot.</small></span><span class="kcal">${a.k}</span></button>`).join("");
+  if (q) l = tousAliments().filter((a) => normaliser(a.n).includes(q));
+  const web = q.length >= 3 ? `<button class="second plein" id="web-chercher" style="margin-top:6px">🌐 Chercher « ${esc(ui.recherche.trim())} » sur internet</button><div id="web-resultats"></div>` : "";
+  if (!l.length) return `<p class="vide">Rien dans ma liste${q ? ` pour « ${esc(ui.recherche.trim())} »` : ""}.</p>${web}`;
+  return l.slice(0, 60).map((a) => `<button class="aliment" data-aliment="${esc(a.n)}"><span class="nom">${esc(a.n)}${a.boost ? '<span class="badge">boost</span>' : ""}${a.c === "perso" ? '<span class="badge">à moi</span>' : ""}<small>${esc(a.p)} · ${dec(a.pr, 1)} g prot.</small></span><span class="kcal">${a.k}</span></button>`).join("") + web;
 }
 
 function vueAjout() {
@@ -395,7 +412,7 @@ function vueAjout() {
     <header class="haut"><div><h1>Ajouter un repas</h1><div class="sous">${heureMaintenant()}</div></div></header>
     <div class="actions3">
       <button id="btn-photo"><span class="ico">📷</span>Photo</button>
-      <button id="btn-decrire" class="second"><span class="ico">✍️</span>Décrire</button>
+      <button id="btn-decrire" class="second"><span class="ico">🎤</span>Dire</button>
       <button id="btn-manuel" class="second"><span class="ico">🔢</span>Manuel</button>
     </div>
     <input type="file" id="photo-input" accept="image/*" capture="environment" hidden>
@@ -404,12 +421,14 @@ function vueAjout() {
     ${rec.length && !ui.recherche ? `<h3>Récents</h3>${rec.map((a) => `<button class="aliment" data-aliment="${esc(a.n)}"><span class="nom">${esc(a.n)}<small>${esc(a.p)}</small></span><span class="kcal">${a.k}</span></button>`).join("")}` : ""}
     <h3>Chercher un aliment</h3>
     <input id="recherche" type="search" placeholder="ex : couscous, dattes, lait…" value="${esc(ui.recherche)}">
-    <div class="puces">${CATEGORIES.map((c) => `<button class="puce ${c.id === ui.categorie ? "actif" : ""}" data-cat="${c.id}">${c.nom}</button>`).join("")}</div>
+    <div class="puces">${CATEGORIES.filter((c) => c.id !== "perso" || (S.mesAliments || []).length).map((c) => `<button class="puce ${c.id === ui.categorie ? "actif" : ""}" data-cat="${c.id}">${c.nom}</button>`).join("")}</div>
     <div id="liste">${listeAliments()}</div>`;
 }
 
 function lierListe() {
-  $$("[data-aliment]").forEach((b) => b.onclick = () => ouvrirPortion(ALIMENTS.find((a) => a.n === b.dataset.aliment)));
+  $$("[data-aliment]").forEach((b) => b.onclick = () => ouvrirPortion(tousAliments().find((a) => a.n === b.dataset.aliment)));
+  const w = $("#web-chercher");
+  if (w) w.onclick = () => { w.remove(); rechercheWebListe(); };
 }
 function lierAjout() {
   $("#moment").onchange = (e) => { ui.moment = e.target.value; };
@@ -421,7 +440,7 @@ function lierAjout() {
   };
   $("#photo-input").onchange = (e) => { const f = e.target.files[0]; e.target.value = ""; if (f) analyserPhoto(f); };
   $("#btn-decrire").onclick = () => { if (!S.gemini.cle) return demanderCle(); ouvrirDescription(); };
-  $("#btn-manuel").onclick = ouvrirManuel;
+  $("#btn-manuel").onclick = () => ouvrirManuel();
   lierListe();
 }
 
@@ -463,21 +482,114 @@ function ouvrirPortion(a) {
   };
 }
 
-function ouvrirManuel() {
+function ouvrirManuel(nomInitial = "") {
   const v = feuille(`
     <h2>Ajout manuel</h2>
-    <label>Nom</label><input id="m-nom" placeholder="ex : plat de ma mère">
+    <p class="petit">Les calories sont souvent écrites sur l'emballage (« énergie … kcal »), par portion ou pour 100 g.</p>
+    <label>Nom</label><input id="m-nom" placeholder="ex : biscuits de telle marque" value="${esc(nomInitial)}">
+    <label>Quantité (facultatif)</label><input id="m-portion" placeholder="ex : 1 paquet, 3 biscuits, 1 bol">
     <div class="ligne2"><div><label>Calories (kcal)</label><input id="m-kcal" type="number" inputmode="numeric"></div>
     <div><label>Protéines (g, facultatif)</label><input id="m-prot" type="number" inputmode="decimal"></div></div>
+    <label style="display:flex;gap:8px;align-items:center;color:var(--texte)"><input type="checkbox" id="m-garder" checked style="width:20px;height:20px"> Garder dans « Mes aliments » pour la prochaine fois</label>
     <div class="espace"></div><button class="plein" id="m-ok">Ajouter</button>
     <div class="espace"></div><button class="plein second" id="m-annuler">Annuler</button>`);
   $("#m-annuler", v).onclick = fermerFeuille;
   $("#m-ok", v).onclick = () => {
     const kcal = parseFloat($("#m-kcal", v).value);
     if (!kcal) return toast("Indique les calories");
-    ajouterEntree({ nom: $("#m-nom", v).value.trim() || "Repas", portion: "", kcal, prot: parseFloat($("#m-prot", v).value) || 0, source: "manuel" });
+    const nom = $("#m-nom", v).value.trim() || "Repas";
+    const portion = $("#m-portion", v).value.trim();
+    const prot = parseFloat($("#m-prot", v).value) || 0;
+    if ($("#m-garder", v).checked) retenirAliment(nom, portion, kcal, prot);
+    ajouterEntree({ nom, portion, kcal, prot, source: "manuel" });
     fermerFeuille(); toast(`+${nf(kcal)} kcal ajoutées`); aller("jour");
   };
+}
+
+/* « Mes aliments » : ce que l'app a appris de toi */
+function tousAliments() { return [...(S.mesAliments || []), ...ALIMENTS]; }
+function retenirAliment(nom, portion, kcal, prot) {
+  if (!nom || !kcal) return;
+  S.mesAliments = (S.mesAliments || []).filter((a) => normaliser(a.n) !== normaliser(nom));
+  S.mesAliments.unshift({ n: nom, p: portion || "1 portion", k: Math.round(kcal), pr: arr(prot || 0, 1), c: "perso" });
+  sauver();
+}
+
+/* Recherche de produits emballés sur Open Food Facts (gratuit, sans clé) */
+async function chercherProduits(q) {
+  const champs = "product_name,product_name_fr,brands,nutriments,serving_size,serving_quantity";
+  const adresses = [
+    [`https://search.openfoodfacts.org/search?q=${encodeURIComponent(q)}&page_size=15&fields=${champs}`, "hits"],
+    [`https://world.openfoodfacts.org/cgi/search.pl?search_terms=${encodeURIComponent(q)}&search_simple=1&action=process&json=1&page_size=15&fields=${champs}`, "products"],
+  ];
+  let produits = null, horsLigne = false;
+  for (const [url, cle] of adresses) {
+    try {
+      const r = await fetch(url);
+      if (r.ok) { produits = (await r.json())[cle] || []; break; }
+    } catch (e) { horsLigne = true; }
+  }
+  if (!produits) throw new Error(horsLigne && !navigator.onLine ? "Pas de connexion internet." : "La base de produits ne répond pas pour le moment. Réessaie plus tard ou donne les calories toi-même.");
+  const texte = (x) => (Array.isArray(x) ? x[0] : String(x || "").split(",")[0]) || "";
+  return produits.map((p) => {
+    const n = p.nutriments || {};
+    const k100 = n["energy-kcal_100g"] ?? (n.energy_100g ? n.energy_100g / 4.184 : null);
+    return {
+      nom: String(p.product_name_fr || p.product_name || "").trim(),
+      marque: texte(p.brands).replace(/^[a-z]{2}:/, "").trim(),
+      k100: k100 ? +k100 : null, p100: Math.min(100, +(n.proteins_100g || 0)),
+      portionG: +p.serving_quantity || null, portionTxt: p.serving_size || "",
+    };
+  }).filter((p) => p.nom && p.k100 > 0 && p.k100 < 950);
+}
+
+function ouvrirProduit(p) {
+  let g = p.portionG || 100;
+  const nomComplet = p.marque ? `${p.nom} (${p.marque})` : p.nom;
+  const v = feuille(`
+    <h2>${esc(nomComplet)}</h2>
+    <p class="petit">${nf(p.k100)} kcal pour 100 g${p.portionTxt ? ` · portion indiquée : ${esc(p.portionTxt)}` : ""} · source : Open Food Facts</p>
+    <label>Quantité mangée (grammes)</label>
+    <input id="g-val" type="number" inputmode="decimal" value="${g}">
+    <div class="puces" style="margin-top:8px">${[p.portionG, 30, 50, 100, 150, 200].filter((x, i, t) => x && t.indexOf(x) === i).map((x) => `<button class="puce" data-g="${x}">${x} g${x === p.portionG ? " (portion)" : ""}</button>`).join("")}</div>
+    <div class="carte centre"><span id="g-kcal" style="font-size:1.6rem;font-weight:800"></span> kcal · <span id="g-prot"></span> g de protéines</div>
+    <button class="plein" id="g-ok">Ajouter</button>
+    <div class="espace"></div><button class="plein second" id="g-annuler">Annuler</button>`);
+  const maj = () => {
+    g = parseFloat($("#g-val", v).value.replace(",", ".")) || 0;
+    $("#g-kcal", v).textContent = nf((p.k100 * g) / 100);
+    $("#g-prot", v).textContent = dec((p.p100 * g) / 100, 1);
+  };
+  $("#g-val", v).oninput = maj;
+  $$("[data-g]", v).forEach((b) => b.onclick = () => { $("#g-val", v).value = b.dataset.g; maj(); });
+  maj();
+  $("#g-annuler", v).onclick = fermerFeuille;
+  $("#g-ok", v).onclick = () => {
+    if (!g) return toast("Indique la quantité");
+    const kcal = (p.k100 * g) / 100, prot = (p.p100 * g) / 100;
+    retenirAliment(nomComplet, `${g} g`, kcal, prot);
+    ajouterEntree({ nom: nomComplet, portion: `${g} g`, kcal, prot, source: "web" });
+    fermerFeuille(); toast(`+${nf(kcal)} kcal ajoutées`); aller("jour");
+  };
+}
+
+async function rechercheWebListe() {
+  const q = ui.recherche.trim();
+  const zone = $("#web-resultats");
+  zone.innerHTML = `<p class="vide"><span class="chargement fonce"></span> Recherche de « ${esc(q)} » sur internet…</p>`;
+  try {
+    const l = await chercherProduits(q);
+    ui.produits = l;
+    zone.innerHTML = l.length
+      ? `<h3>Trouvé sur internet</h3>${l.map((p, i) => `<button class="aliment" data-produit="${i}"><span class="nom">${esc(p.nom)}<small>${esc(p.marque || "")} · ${nf(p.k100)} kcal / 100 g</small></span><span class="kcal">🌐</span></button>`).join("")}
+         <button class="second plein" id="web-manuel">Pas dans la liste ? Je donne les calories</button>`
+      : `<div class="carte"><p>Je n'ai rien trouvé pour « ${esc(q)} ».</p><button class="plein" id="web-manuel">Je donne les calories moi-même</button></div>`;
+  } catch (e) {
+    zone.innerHTML = `<div class="carte alerte"><p>${esc(e.message)}</p><button class="second" id="web-manuel">Je donne les calories moi-même</button></div>`;
+  }
+  $$("[data-produit]", zone).forEach((b) => b.onclick = () => ouvrirProduit(ui.produits[+b.dataset.produit]));
+  const m = $("#web-manuel", zone);
+  if (m) m.onclick = () => ouvrirManuel(q);
 }
 
 /* =========================================================
@@ -487,8 +599,8 @@ const API_GEMINI = "https://generativelanguage.googleapis.com/v1beta";
 
 function demanderCle() {
   const v = feuille(`
-    <h2>Activer l'analyse par photo</h2>
-    <p>L'analyse utilise l'IA gratuite de Google (Gemini). Il te faut une clé gratuite, à créer une seule fois :</p>
+    <h2>Activer l'IA (photo et « Dire »)</h2>
+    <p>La photo et la recherche des calories utilisent l'IA gratuite de Google (Gemini). Il te faut une clé gratuite, à créer une seule fois :</p>
     <p class="petit">1. Ouvre <a href="https://aistudio.google.com/apikey" target="_blank" rel="noopener">aistudio.google.com/apikey</a> et connecte-toi avec ton compte Google.<br>
     2. Appuie sur « Create API key » (Créer une clé API).<br>
     3. Copie la clé et colle-la ci-dessous.</p>
@@ -549,35 +661,87 @@ Réponds UNIQUEMENT en JSON, en français, au format :
 {"aliments":[{"nom":"...","portion":"...","kcal":0,"proteines_g":0}],"commentaire":"une phrase courte et bienveillante, avec une idée pour ajouter des calories à ce repas"}
 Si l'image ne montre pas de nourriture, renvoie {"aliments":[],"commentaire":"Je ne vois pas de nourriture sur cette photo."}`;
 
-async function appelGemini(modele, parts) {
+function consigneDire(texte) {
+  const perso = (S.mesAliments || []).slice(0, 40).map((a) => `- ${a.n} : ${a.k} kcal pour ${a.p}`).join("\n");
+  return `Tu es un assistant nutrition. L'utilisateur te dit ce qu'il a mangé, en langage courant.
+Pour chaque aliment :
+1. Produit de marque ou snack emballé (biscuits, gâteaux, chips, boissons, barres, yaourts…) : CHERCHE SUR LE WEB les valeurs nutritionnelles officielles (étiquette, site de la marque, Open Food Facts) et calcule pour la quantité mangée. Mets "source":"web".
+2. Plat fait maison ou aliment simple : convertis les mesures en grammes puis calcule. Repères :
+   1 cuillère à soupe bombée de couscous cuit avec sauce ≈ 25 g ≈ 40 kcal ; 1 c. à soupe de riz ou de pâtes cuits ≈ 20 g ≈ 30 kcal ;
+   1 louche de sauce ≈ 100 ml (≈ 60 à 120 kcal selon l'huile) ; 1 c. à soupe d'huile ≈ 120 kcal ; 1 c. à café ≈ 40 kcal ;
+   1 pomme de terre moyenne ≈ 150 g (≈ 115 kcal cuite à l'eau, plus si frite) ; 1 morceau de viande ou de poulet ≈ 80 à 100 g ;
+   1 tranche/morceau de pain ≈ 30 g ≈ 80 kcal ; 1 verre ≈ 250 ml ; 1 bol ≈ 300 ml.
+   Mets "source":"estimation" et explique le calcul en quelques mots dans "detail" (ex : "10 c. à soupe ≈ 250 g").
+3. Si c'est un produit précis que tu ne trouves pas et que tu ne peux pas estimer de façon fiable : mets "kcal": null, "proteines_g": null et "source":"inconnu" (l'utilisateur donnera les chiffres).
+Si l'utilisateur donne lui-même les calories d'un aliment, utilise ses chiffres.
+${perso ? `Aliments déjà enregistrés par l'utilisateur (utilise ces valeurs en priorité s'il les cite) :\n${perso}\n` : ""}
+Réponds UNIQUEMENT avec un objet JSON (sans texte autour), en français :
+{"aliments":[{"nom":"...","quantite":"...","detail":"...","kcal":0,"proteines_g":0,"source":"web|estimation|inconnu"}],"commentaire":"une phrase courte et bienveillante, avec une idée pour ajouter des calories"}
+
+Ce que l'utilisateur a mangé : ${texte}`;
+}
+
+function extraireJSON(t) {
+  const a = t.indexOf("{"), b = t.lastIndexOf("}");
+  if (a < 0 || b < a) throw new Error("Réponse de l'IA illisible, réessaie.");
+  return JSON.parse(t.slice(a, b + 1));
+}
+
+async function appelGemini(modele, parts, recherche = false) {
+  const corps = { contents: [{ parts }], generationConfig: { temperature: 0.2 } };
+  if (recherche) corps.tools = [{ google_search: {} }];
+  else corps.generationConfig.responseMimeType = "application/json";
   const r = await fetch(`${API_GEMINI}/models/${modele}:generateContent`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": S.gemini.cle },
-    body: JSON.stringify({ contents: [{ parts }], generationConfig: { responseMimeType: "application/json", temperature: 0.2 } }),
+    body: JSON.stringify(corps),
   });
   if (!r.ok) throw await erreurGemini(r);
   const j = await r.json();
-  const texte = (j.candidates?.[0]?.content?.parts || []).map((p) => p.text || "").join("");
-  const propre = texte.replace(/^```(json)?/i, "").replace(/```$/, "").trim();
-  const d = JSON.parse(propre);
-  return { aliments: Array.isArray(d.aliments) ? d.aliments : [], commentaire: d.commentaire || "" };
+  const cand = j.candidates?.[0];
+  const texte = (cand?.content?.parts || []).map((p) => p.text || "").join("");
+  const d = extraireJSON(texte);
+  const sources = (cand?.groundingMetadata?.groundingChunks || []).map((c) => c.web).filter((w) => w && w.uri)
+    .filter((w, i, t) => t.findIndex((x) => x.title === w.title) === i).slice(0, 4);
+  return { aliments: Array.isArray(d.aliments) ? d.aliments : [], commentaire: d.commentaire || "", sources };
 }
 
-async function analyserIA(parts) {
+async function analyserIA(parts, recherche = false) {
   if (!S.gemini.modeles?.length) { S.gemini.modeles = await listerModeles(S.gemini.cle); sauver(); }
   const ordre = [S.gemini.modele, ...S.gemini.modeles].filter((x, i, t) => x && t.indexOf(x) === i).slice(0, 4);
   let derniere;
   for (const m of ordre) {
-    try {
-      const res = await appelGemini(m, parts);
-      if (S.gemini.modele !== m) { S.gemini.modele = m; sauver(); }
-      return res;
-    } catch (e) {
-      derniere = e;
-      if (e.status === 403 || (e.status === 400 && /invalide/.test(e.message))) throw e;
+    // Avec recherche web d'abord ; si le modèle ne la permet pas, on réessaie sans.
+    for (const avecWeb of recherche ? [true, false] : [false]) {
+      try {
+        const res = await appelGemini(m, parts, avecWeb);
+        if (S.gemini.modele !== m) { S.gemini.modele = m; sauver(); }
+        return res;
+      } catch (e) {
+        derniere = e;
+        if (e.status === 403 || (e.status === 400 && /invalide/.test(e.message))) throw e;
+        if (e.status === 429 || e.status === 404) break;
+      }
     }
   }
   throw derniere;
+}
+
+function brancherMicro(bouton, zone) {
+  const Reco = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!Reco) { bouton.hidden = true; return; }
+  let rec = null;
+  bouton.onclick = () => {
+    if (rec) { rec.stop(); return; }
+    rec = new Reco();
+    rec.lang = "fr-FR"; rec.interimResults = true; rec.continuous = true;
+    const debut = zone.value.trim() ? zone.value.trim() + " " : "";
+    rec.onresult = (e) => { zone.value = debut + [...e.results].map((x) => x[0].transcript).join(" "); };
+    rec.onerror = (e) => { if (e.error === "not-allowed") toast("Autorise le micro pour pouvoir dicter"); };
+    rec.onend = () => { rec = null; bouton.classList.remove("ecoute"); bouton.innerHTML = "🎤 Parler"; };
+    rec.start();
+    bouton.classList.add("ecoute"); bouton.innerHTML = "⏹ J'ai fini";
+  };
 }
 
 function redimensionner(fichier, max = 1024) {
@@ -620,27 +784,28 @@ async function analyserPhoto(fichier) {
 
 function ouvrirDescription() {
   const v = feuille(`
-    <h2>Décris ton repas</h2>
-    <p class="petit">Écris ce que tu as mangé, avec les quantités si possible. L'IA estime les calories.</p>
-    <textarea id="ia-texte" placeholder="ex : une assiette de makrouna avec du poulet, un quart de baguette et un verre de jus d'orange"></textarea>
+    <h2>Qu'as-tu mangé ?</h2>
+    <p class="petit">Dis-le ou écris-le comme tu parles, avec les quantités. Pour les snacks de marque, l'IA cherche les calories sur internet. Si elle ne trouve pas, elle te les demandera.</p>
+    <textarea id="ia-texte" placeholder="ex : 10 cuillères de couscous avec une demi pomme de terre et un morceau d'agneau, puis un paquet de biscuits Saïda"></textarea>
     <div class="espace"></div>
-    <button class="plein" id="ia-go">Estimer</button>
+    <div class="ligne2"><button class="second" id="ia-micro">🎤 Parler</button><button id="ia-go">Calculer</button></div>
     <div id="ia-resultat"></div>
     <div class="espace"></div><button class="plein second" id="ia-annuler">Annuler</button>`);
   $("#ia-annuler", v).onclick = fermerFeuille;
+  brancherMicro($("#ia-micro", v), $("#ia-texte", v));
   $("#ia-go", v).onclick = () => {
     const t = $("#ia-texte", v).value.trim();
-    if (!t) return toast("Écris ce que tu as mangé");
-    lancerAnalyse(v, () => [{ text: CONSIGNE_IA + `\nRepas décrit par l'utilisateur (pas d'image) : ${t}` }], "ia");
+    if (!t) return toast("Dis ou écris ce que tu as mangé");
+    lancerAnalyse(v, () => [{ text: consigneDire(t) }], "ia", true);
   };
 }
 
-async function lancerAnalyse(v, construire, source) {
+async function lancerAnalyse(v, construire, source, recherche = false) {
   const b = $("#ia-go", v), zone = $("#ia-resultat", v);
-  b.disabled = true; b.innerHTML = '<span class="chargement"></span> Analyse en cours…';
+  b.disabled = true; b.innerHTML = `<span class="chargement"></span> ${recherche ? "Je vérifie…" : "Analyse…"}`;
   zone.innerHTML = "";
   try {
-    const res = await analyserIA(construire());
+    const res = await analyserIA(construire(), recherche);
     b.hidden = true;
     afficherResultatIA(v, zone, res, source);
   } catch (e) {
@@ -654,15 +819,20 @@ function afficherResultatIA(v, zone, res, source) {
     zone.innerHTML = `<div class="carte"><p>${esc(res.commentaire || "Rien de reconnu.")}</p></div>`;
     return;
   }
+  const inconnu = (a) => a.kcal === null || a.kcal === undefined || a.kcal === "" || a.source === "inconnu";
+  const quantite = (a) => String(a.quantite || a.portion || "");
+  const marque = { web: " · 🌐 vérifié sur internet", estimation: " · ≈ estimation" };
   zone.innerHTML = `
-    <h3>Ce que l'IA a trouvé (tu peux corriger)</h3>
-    ${res.aliments.map((a, i) => `<div class="ia-ligne">
+    <h3>Ce que j'ai trouvé (tu peux corriger)</h3>
+    ${res.aliments.map((a, i) => `<div class="ia-ligne ${inconnu(a) ? "inconnu" : ""}">
       <input type="checkbox" data-ia-coche="${i}" checked>
-      <div>${esc(a.nom)}<div class="petit">${esc(a.portion || "")} · ${dec(+a.proteines_g || 0, 1)} g prot.</div></div>
-      <input type="number" inputmode="numeric" data-ia-kcal="${i}" value="${Math.round(+a.kcal || 0)}"></div>`).join("")}
+      <div>${esc(a.nom)}<div class="petit">${esc(quantite(a))}${a.detail ? ` · ${esc(a.detail)}` : ""}${inconnu(a) ? "" : ` · ${dec(+a.proteines_g || 0, 1)} g prot.`}${marque[a.source] || ""}</div>
+        ${inconnu(a) ? `<div class="petit" style="color:var(--rouge);font-weight:600">Je n'ai pas trouvé ses calories : regarde l'emballage et écris-les. Je m'en souviendrai.</div>` : ""}</div>
+      <input type="number" inputmode="numeric" data-ia-kcal="${i}" placeholder="kcal ?" value="${inconnu(a) ? "" : Math.round(+a.kcal || 0)}"></div>`).join("")}
     <p style="text-align:right"><b>Total : <span id="ia-total"></span> kcal</b></p>
     ${res.commentaire ? `<div class="carte vert"><p class="petit">${esc(res.commentaire)}</p></div>` : ""}
-    <p class="petit">Ce sont des estimations : en cas de doute, corrige les chiffres.</p>
+    ${res.sources?.length ? `<p class="petit">Sources consultées : ${res.sources.map((s) => `<a href="${esc(s.uri)}" target="_blank" rel="noopener">${esc(s.title || "lien")}</a>`).join(", ")}</p>` : ""}
+    <p class="petit">Les plats maison sont des estimations : en cas de doute, corrige les chiffres.</p>
     <button class="plein vert" id="ia-ajouter">Ajouter au journal</button>`;
   const total = () => {
     const t = res.aliments.reduce((s, _, i) => s + ($(`[data-ia-coche="${i}"]`, zone).checked ? (+$(`[data-ia-kcal="${i}"]`, zone).value || 0) : 0), 0);
@@ -671,13 +841,21 @@ function afficherResultatIA(v, zone, res, source) {
   $$("input", zone).forEach((x) => x.addEventListener("input", total));
   total();
   $("#ia-ajouter", zone).onclick = () => {
+    const manquant = res.aliments.findIndex((_, i) => $(`[data-ia-coche="${i}"]`, zone).checked && !(+$(`[data-ia-kcal="${i}"]`, zone).value));
+    if (manquant >= 0) {
+      $(`[data-ia-kcal="${manquant}"]`, zone).focus();
+      return toast(`Indique les calories de « ${res.aliments[manquant].nom} » ou décoche-le`, 4000);
+    }
     let somme = 0;
     res.aliments.forEach((a, i) => {
       if (!$(`[data-ia-coche="${i}"]`, zone).checked) return;
       const kcal = +$(`[data-ia-kcal="${i}"]`, zone).value || 0;
-      const ratio = a.kcal ? kcal / a.kcal : 1;
+      const ratio = !inconnu(a) && +a.kcal ? kcal / +a.kcal : 1;
+      const prot = (+a.proteines_g || 0) * ratio;
       somme += kcal;
-      ajouterEntree({ nom: String(a.nom || "Aliment"), portion: String(a.portion || ""), kcal, prot: (+a.proteines_g || 0) * ratio, source });
+      // Ce que tu as donné ou corrigé, et les produits vérifiés sur internet, sont retenus.
+      if (inconnu(a) || a.source === "web" || Math.round(+a.kcal) !== Math.round(kcal)) retenirAliment(String(a.nom || "Aliment"), quantite(a), kcal, prot);
+      ajouterEntree({ nom: String(a.nom || "Aliment"), portion: quantite(a), kcal, prot, source });
     });
     fermerFeuille(); toast(`+${nf(somme)} kcal ajoutées`); aller("jour");
   };
@@ -732,7 +910,10 @@ function conseilAjustement() {
   if (r < 0.2 && !respect) return `<div class="carte orange"><b>Tu prends ${dec(r, 2)} kg par semaine</b><p class="petit">Tu manges en moyenne ${nf(moy)} kcal sur ${nf(cibleKcal())}. Avant de changer l'objectif, essaie d'atteindre ta cible chaque jour : ajoute une collation « boost ».</p></div>`;
   if (r < 0.2) return `<div class="carte orange"><b>Tu prends ${dec(r, 2)} kg par semaine : un peu lent</b><p class="petit">Tu atteins bien ta cible : tu peux l'augmenter d'environ 150 kcal. Parles-en à ton médecin à ta prochaine visite.</p>
     <button class="second" id="ajuster" data-delta="150">Augmenter de 150 kcal</button></div>`;
-  if (r > 0.75) return `<div class="carte orange"><b>Tu prends ${dec(r, 2)} kg par semaine : c'est rapide</b><p class="petit">Une prise trop rapide se fait surtout en graisse. Tu peux réduire d'environ 150 kcal, et en parler à ton médecin.</p>
+  const max = S.profil.surplus >= MODE_MAX;
+  if (max && r >= 0.2 && r < 0.5 && respect && semainePlan() > 3) return `<div class="carte orange"><b>Tu prends ${dec(r, 2)} kg par semaine</b><p class="petit">En mode Maximum, on vise environ 0,8 kg. Tu atteins ta cible : tu peux l'augmenter d'environ 150 kcal (à valider avec ton médecin).</p>
+    <button class="second" id="ajuster" data-delta="150">Augmenter de 150 kcal</button></div>`;
+  if (r > (max ? 1.1 : 0.75)) return `<div class="carte orange"><b>Tu prends ${dec(r, 2)} kg par semaine : c'est rapide</b><p class="petit">Une prise trop rapide se fait surtout en graisse. Tu peux réduire d'environ 150 kcal, et en parler à ton médecin.</p>
     <button class="second" id="ajuster" data-delta="-150">Réduire de 150 kcal</button></div>`;
   return `<div class="carte vert"><b>Bon rythme : +${dec(r, 2)} kg par semaine 👍</b><p class="petit">Continue comme ça, ton objectif actuel est adapté.</p></div>`;
 }
@@ -973,7 +1154,7 @@ function vueReglages() {
       <div class="carte bleu" style="margin-bottom:0">
         <p class="petit">Métabolisme de base : <b>${nf(metabolismeBase())} kcal</b> (formule Mifflin-St Jeor)<br>
         Besoin pour garder ton poids : <b>${nf(besoinEntretien())} kcal</b><br>
-        Objectif pour prendre du poids : <b>${nf(cibleKcal())} kcal</b>${S.profil.cibleManuelle ? " (fixé par toi)" : ` (+${S.profil.surplus})`}<br>
+        Objectif pour prendre du poids : <b>${nf(cibleKcal())} kcal</b>${S.profil.cibleManuelle ? " (fixé par toi)" : ` (+${surplusEffectif()} kcal${S.profil.surplus >= MODE_MAX && surplusEffectif() < S.profil.surplus ? `, semaine ${semainePlan()} de la montée : +${S.profil.surplus} à partir de la semaine 3` : ""})`}<br>
         Protéines : <b>${cibleProt()} g/jour</b> (1,6 g par kg)</p>
       </div>
     </div>
@@ -982,6 +1163,11 @@ function vueReglages() {
       <p class="petit">${S.gemini.cle ? `Clé enregistrée ✓${S.gemini.modele ? ` · modèle utilisé : ${esc(S.gemini.modele)}` : ""}` : "Pas encore de clé."}</p>
       <div class="ligne2"><button class="second" id="ia-cle">${S.gemini.cle ? "Changer la clé" : "Ajouter une clé"}</button>
       ${S.gemini.cle ? `<button class="danger" id="ia-oublier">Supprimer la clé</button>` : ""}</div>
+    </div>
+    <div class="carte">
+      <h2>Mes aliments (${(S.mesAliments || []).length})</h2>
+      <p class="petit">Ce que tu m'as appris : les calories que tu as données ou corrigées, et les produits trouvés sur internet.</p>
+      ${(S.mesAliments || []).map((a, i) => `<div class="entree"><div class="nom">${esc(a.n)}<small>${esc(a.p)}</small></div><span class="kcal">${nf(a.k)}</span><button class="x" data-suppr-perso="${i}" aria-label="Supprimer">×</button></div>`).join("") || `<p class="vide">Rien pour l'instant.</p>`}
     </div>
     <div class="carte">
       <h2>Mes données</h2>
@@ -1002,6 +1188,7 @@ function lierReglages() {
     sauver(); rendre(); toast(`Objectif : ${nf(cibleKcal())} kcal par jour`);
   };
   $("#ia-cle").onclick = demanderCle;
+  $$("[data-suppr-perso]").forEach((b) => b.onclick = () => { S.mesAliments.splice(+b.dataset.supprPerso, 1); sauver(); rendre(); });
   const oub = $("#ia-oublier");
   if (oub) oub.onclick = () => { S.gemini = { cle: "", modeles: [], modele: "" }; sauver(); rendre(); toast("Clé supprimée"); };
   $("#export").onclick = () => {

@@ -144,6 +144,7 @@ const ALIMENTS = [
 
 const CATEGORIES = [
   { id: "tout", nom: "Tout" },
+  { id: "perso", nom: "Mes aliments" },
   { id: "collation", nom: "Collations" },
   { id: "tunisien", nom: "Plats tunisiens" },
   { id: "plat", nom: "Plats" },
