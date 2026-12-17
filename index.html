@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta name="theme-color" content="#e0703a">
+  <meta name="description" content="Assistant personnel pour suivre ses calories, ses repas et sa prise de poids.">
+  <title>Mon assistant nutrition</title>
+  <link rel="manifest" href="manifest.webmanifest">
+  <link rel="icon" href="icons/icone-192.png">
+  <link rel="apple-touch-icon" href="icons/icone-192.png">
+  <link rel="stylesheet" href="style.css">
+</head>
+<body>
+  <div id="app"></div>
+  <nav class="bas" id="nav" hidden>
+    <div class="inner">
+      <button data-vue="jour"><span class="ico">🏠</span>Aujourd'hui</button>
+      <button data-vue="progres"><span class="ico">📈</span>Progrès</button>
+      <button data-vue="ajout" class="plus"><span class="ico">+</span>Ajouter</button>
+      <button data-vue="rappels"><span class="ico">⏰</span>Rappels</button>
+      <button data-vue="reglages"><span class="ico">⚙️</span>Réglages</button>
+    </div>
+  </nav>
+  <script src="aliments.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
