@@ -607,6 +607,7 @@ function demanderCle() {
     <label>Clé API Gemini</label><input id="k-cle" type="password" autocomplete="off" placeholder="AIza…">
     <p class="petit">La clé reste sur ton téléphone. Les photos sont envoyées à Google pour l'analyse : avec l'offre gratuite, Google peut s'en servir pour améliorer ses services. Ne photographie que ton assiette.</p>
     <button class="plein" id="k-ok">Enregistrer et tester</button>
+    <div id="k-resultat"></div>
     <div class="espace"></div><button class="plein second" id="k-annuler">Plus tard</button>`);
   $("#k-annuler", v).onclick = fermerFeuille;
   $("#k-ok", v).onclick = async () => {
@@ -614,15 +615,17 @@ function demanderCle() {
     if (!cle) return toast("Colle ta clé");
     const b = $("#k-ok", v);
     b.disabled = true; b.innerHTML = '<span class="chargement"></span> Test…';
+    S.gemini = { cle, modeles: [], modele: "", sansWeb: {} };
     try {
-      S.gemini.cle = cle;
-      S.gemini.modeles = await listerModeles(cle);
-      sauver(); fermerFeuille(); toast("Clé enregistrée, l'analyse est prête ✓");
+      const m = await testerIA();
+      fermerFeuille(); toast(`Clé enregistrée, l'IA marche ✓ (${m})`, 4000);
       if (vue === "reglages") rendre();
     } catch (e) {
-      S.gemini.cle = ""; sauver();
-      b.disabled = false; b.textContent = "Enregistrer et tester";
-      toast(e.message, 5000);
+      if (cleInvalide(e) || !e.essais) S.gemini.cle = "";
+      sauver();
+      b.disabled = false; b.textContent = "Réessayer le test";
+      const z = $("#k-resultat", v);
+      z.innerHTML = `<div class="carte alerte"><p>${esc(e.message)}</p>${S.gemini.cle ? `<p class="petit">La clé est gardée : tu pourras réessayer plus tard depuis Réglages.</p>` : ""}${detailsTechniques(e)}</div>`;
     }
   };
 }
@@ -634,9 +637,30 @@ async function erreurGemini(r) {
     r.status === 400 && /API key/i.test(detail) ? "Clé API invalide. Vérifie-la dans Réglages." :
     r.status === 403 ? "Clé refusée par Google. Vérifie-la dans Réglages." :
     r.status === 429 ? "Limite gratuite atteinte pour le moment. Réessaie dans une minute (ou demain)." :
-    `Erreur de l'IA (${r.status}). ${detail}`.trim());
+    `Erreur de l'IA (${r.status}).`);
   err.status = r.status;
+  err.detail = detail;
   return err;
+}
+const cleInvalide = (e) => e.status === 403 || (e.status === 400 && /invalide/.test(e.message));
+
+// Message final quand aucun modèle n'a répondu, avec le détail de chaque essai.
+function erreurFinale(essais, derniere) {
+  const quotas = essais.filter((x) => x.status === 429);
+  let msg = derniere?.message || "L'IA n'a pas répondu.";
+  if (quotas.length && quotas.length === essais.length) {
+    msg = quotas.every((x) => /limit:\s*0\b/.test(x.detail))
+      ? "Google indique un quota gratuit à 0 pour ta clé. Crée une nouvelle clé dans un nouveau projet sur aistudio.google.com/apikey, puis remplace-la dans Réglages."
+      : "Limite gratuite atteinte pour le moment. Attends une minute et réessaie.";
+  }
+  const err = new Error(msg);
+  err.essais = essais;
+  return err;
+}
+function detailsTechniques(e) {
+  if (!e?.essais?.length) return "";
+  return `<details class="petit" style="margin-top:8px"><summary>Détails techniques (à m'envoyer si ça bloque)</summary>
+    ${e.essais.map((x) => `<p>• ${esc(x.modele)}${x.web ? " + recherche web" : ""} : ${x.status || "?"} ${esc((x.detail || x.message || "").slice(0, 220))}</p>`).join("")}</details>`;
 }
 
 async function listerModeles(cle) {
@@ -648,7 +672,7 @@ async function listerModeles(cle) {
     /gemini-[\d.]+-flash/.test(m.name) && !/(tts|image|audio|live|embedding|thinking|exp)/i.test(m.name));
   const score = (m) => {
     const v = parseFloat((m.name.match(/gemini-([\d.]+)/) || [])[1] || 0);
-    return v * 100 - (/lite/.test(m.name) ? 40 : 0) - (/preview/.test(m.name) ? 15 : 0) - (/-\d{3}$/.test(m.name) ? 1 : 0);
+    return v * 100 - (/lite/.test(m.name) ? 40 : 0) - (/preview/.test(m.name) ? 60 : 0) - (/-\d{3}$/.test(m.name) ? 1 : 0);
   };
   const noms = ok.sort((a, b) => score(b) - score(a)).map((m) => m.name.replace("models/", ""));
   if (!noms.length) noms.push("gemini-2.5-flash", "gemini-2.0-flash");
@@ -706,25 +730,54 @@ async function appelGemini(modele, parts, recherche = false) {
   return { aliments: Array.isArray(d.aliments) ? d.aliments : [], commentaire: d.commentaire || "", sources };
 }
 
+const SANS_WEB = "\n\n(La recherche web n'est pas disponible : estime avec tes connaissances et mets \"source\":\"estimation\". Si tu ne connais pas un produit de marque, mets \"kcal\": null et \"source\":\"inconnu\".)";
+
 async function analyserIA(parts, recherche = false) {
   if (!S.gemini.modeles?.length) { S.gemini.modeles = await listerModeles(S.gemini.cle); sauver(); }
-  const ordre = [S.gemini.modele, ...S.gemini.modeles].filter((x, i, t) => x && t.indexOf(x) === i).slice(0, 4);
+  const ordre = [S.gemini.modele, ...S.gemini.modeles].filter((x, i, t) => x && t.indexOf(x) === i).slice(0, 6);
+  S.gemini.sansWeb = S.gemini.sansWeb || {};
+  const essais = [];
   let derniere;
   for (const m of ordre) {
-    // Avec recherche web d'abord ; si le modèle ne la permet pas, on réessaie sans.
-    for (const avecWeb of recherche ? [true, false] : [false]) {
+    // Avec recherche web d'abord ; si elle est refusée (hors offre gratuite, limite…), on réessaie sans.
+    const webPossible = recherche && S.gemini.sansWeb[m] !== cleJour();
+    for (const avecWeb of webPossible ? [true, false] : [false]) {
+      const p = recherche && !avecWeb ? [...parts.slice(0, -1), { text: parts.at(-1).text + SANS_WEB }] : parts;
       try {
-        const res = await appelGemini(m, parts, avecWeb);
-        if (S.gemini.modele !== m) { S.gemini.modele = m; sauver(); }
-        return res;
+        const res = await appelGemini(m, p, avecWeb);
+        if (S.gemini.modele !== m) S.gemini.modele = m;
+        sauver();
+        return { ...res, sansWeb: recherche && !avecWeb };
       } catch (e) {
         derniere = e;
-        if (e.status === 403 || (e.status === 400 && /invalide/.test(e.message))) throw e;
-        if (e.status === 429 || e.status === 404) break;
+        essais.push({ modele: m, web: avecWeb, status: e.status, detail: e.detail, message: e.message });
+        if (cleInvalide(e)) throw e;
+        if (avecWeb) { S.gemini.sansWeb[m] = cleJour(); continue; }
+        break;
       }
     }
   }
-  throw derniere;
+  throw erreurFinale(essais, derniere);
+}
+
+// Vérifie que la clé permet vraiment d'utiliser un modèle, et retient le premier qui marche.
+async function testerIA() {
+  S.gemini.modeles = await listerModeles(S.gemini.cle);
+  const essais = [];
+  let derniere;
+  for (const m of S.gemini.modeles.slice(0, 6)) {
+    try {
+      await appelGemini(m, [{ text: 'Réponds uniquement {"aliments":[],"commentaire":"ok"}' }], false);
+      S.gemini.modele = m; sauver();
+      return m;
+    } catch (e) {
+      derniere = e;
+      essais.push({ modele: m, web: false, status: e.status, detail: e.detail, message: e.message });
+      if (cleInvalide(e)) throw e;
+    }
+  }
+  sauver();
+  throw erreurFinale(essais, derniere);
 }
 
 function brancherMicro(bouton, zone) {
@@ -810,7 +863,7 @@ async function lancerAnalyse(v, construire, source, recherche = false) {
     afficherResultatIA(v, zone, res, source);
   } catch (e) {
     b.disabled = false; b.textContent = "Réessayer";
-    zone.innerHTML = `<div class="carte alerte"><p>${esc(e.message || "L'analyse n'a pas marché.")}</p><p class="petit">Tu peux aussi choisir dans la liste ou saisir à la main.</p></div>`;
+    zone.innerHTML = `<div class="carte alerte"><p>${esc(e.message || "L'analyse n'a pas marché.")}</p><p class="petit">Tu peux aussi choisir dans la liste ou saisir à la main.</p>${detailsTechniques(e)}</div>`;
   }
 }
 
@@ -832,6 +885,7 @@ function afficherResultatIA(v, zone, res, source) {
     <p style="text-align:right"><b>Total : <span id="ia-total"></span> kcal</b></p>
     ${res.commentaire ? `<div class="carte vert"><p class="petit">${esc(res.commentaire)}</p></div>` : ""}
     ${res.sources?.length ? `<p class="petit">Sources consultées : ${res.sources.map((s) => `<a href="${esc(s.uri)}" target="_blank" rel="noopener">${esc(s.title || "lien")}</a>`).join(", ")}</p>` : ""}
+    ${res.sansWeb ? `<p class="petit">ℹ️ La recherche internet n'est pas disponible avec ta clé gratuite pour le moment : les produits de marque sont estimés. Vérifie l'emballage si tu peux.</p>` : ""}
     <p class="petit">Les plats maison sont des estimations : en cas de doute, corrige les chiffres.</p>
     <button class="plein vert" id="ia-ajouter">Ajouter au journal</button>`;
   const total = () => {
@@ -1163,6 +1217,7 @@ function vueReglages() {
       <p class="petit">${S.gemini.cle ? `Clé enregistrée ✓${S.gemini.modele ? ` · modèle utilisé : ${esc(S.gemini.modele)}` : ""}` : "Pas encore de clé."}</p>
       <div class="ligne2"><button class="second" id="ia-cle">${S.gemini.cle ? "Changer la clé" : "Ajouter une clé"}</button>
       ${S.gemini.cle ? `<button class="danger" id="ia-oublier">Supprimer la clé</button>` : ""}</div>
+      ${S.gemini.cle ? `<div class="espace"></div><button class="second plein" id="ia-tester">Tester l'IA</button><div id="ia-test-resultat"></div>` : ""}
     </div>
     <div class="carte">
       <h2>Mes aliments (${(S.mesAliments || []).length})</h2>
@@ -1190,6 +1245,18 @@ function lierReglages() {
   $("#ia-cle").onclick = demanderCle;
   $$("[data-suppr-perso]").forEach((b) => b.onclick = () => { S.mesAliments.splice(+b.dataset.supprPerso, 1); sauver(); rendre(); });
   const oub = $("#ia-oublier");
+  const tst = $("#ia-tester");
+  if (tst) tst.onclick = async () => {
+    tst.disabled = true; tst.innerHTML = '<span class="chargement fonce"></span> Test…';
+    const z = $("#ia-test-resultat");
+    try {
+      const m = await testerIA();
+      z.innerHTML = `<div class="carte vert"><p>L'IA marche ✓ (modèle ${esc(m)})</p></div>`;
+    } catch (e) {
+      z.innerHTML = `<div class="carte alerte"><p>${esc(e.message)}</p>${detailsTechniques(e)}</div>`;
+    }
+    tst.disabled = false; tst.textContent = "Tester l'IA";
+  };
   if (oub) oub.onclick = () => { S.gemini = { cle: "", modeles: [], modele: "" }; sauver(); rendre(); toast("Clé supprimée"); };
   $("#export").onclick = () => {
     const copie = { ...S, gemini: { cle: "", modeles: [], modele: "" } };
