@@ -617,17 +617,34 @@ function demanderCle() {
     b.disabled = true; b.innerHTML = '<span class="chargement"></span> Test…';
     S.gemini = { cle, modeles: [], modele: "", sansWeb: {} };
     try {
-      const m = await testerIA();
+      const m = await testerIA((txt) => { b.innerHTML = `<span class="chargement"></span> ${esc(txt)}`; });
       fermerFeuille(); toast(`Clé enregistrée, l'IA marche ✓ (${m})`, 4000);
       if (vue === "reglages") rendre();
     } catch (e) {
-      if (cleInvalide(e) || !e.essais) S.gemini.cle = "";
+      if (cleInvalide(e)) S.gemini.cle = "";
       sauver();
       b.disabled = false; b.textContent = "Réessayer le test";
       const z = $("#k-resultat", v);
       z.innerHTML = `<div class="carte alerte"><p>${esc(e.message)}</p>${S.gemini.cle ? `<p class="petit">La clé est gardée : tu pourras réessayer plus tard depuis Réglages.</p>` : ""}${detailsTechniques(e)}</div>`;
     }
   };
+}
+
+// Appel réseau avec un délai maximum : sans lui, l'app peut attendre indéfiniment.
+async function fetchDelai(url, opts = {}, ms = 30000) {
+  const ctrl = new AbortController();
+  const minuteur = setTimeout(() => ctrl.abort(), ms);
+  try {
+    return await fetch(url, { ...opts, signal: ctrl.signal });
+  } catch (e) {
+    const delai = e.name === "AbortError";
+    const err = new Error(delai ? `Pas de réponse de Google après ${Math.round(ms / 1000)} s.` : "Pas de connexion internet, ou Google est injoignable.");
+    err.status = delai ? "délai" : "réseau";
+    err.detail = err.message;
+    throw err;
+  } finally {
+    clearTimeout(minuteur);
+  }
 }
 
 async function erreurGemini(r) {
@@ -653,6 +670,11 @@ function erreurFinale(essais, derniere) {
       ? "Google indique un quota gratuit à 0 pour ta clé. Crée une nouvelle clé dans un nouveau projet sur aistudio.google.com/apikey, puis remplace-la dans Réglages."
       : "Limite gratuite atteinte pour le moment. Attends une minute et réessaie.";
   }
+  if (essais.length && essais.every((x) => x.status === "délai" || x.status === "réseau")) {
+    msg = essais.some((x) => x.status === "réseau")
+      ? "Pas de connexion à Google. Vérifie ta connexion internet (wifi ou données) et réessaie."
+      : "Google ne répond pas pour le moment (trop lent). Réessaie dans quelques minutes, idéalement en wifi.";
+  }
   const err = new Error(msg);
   err.essais = essais;
   return err;
@@ -664,7 +686,7 @@ function detailsTechniques(e) {
 }
 
 async function listerModeles(cle) {
-  const r = await fetch(`${API_GEMINI}/models?pageSize=200`, { headers: { "x-goog-api-key": cle } });
+  const r = await fetchDelai(`${API_GEMINI}/models?pageSize=200`, { headers: { "x-goog-api-key": cle } }, 20000);
   if (!r.ok) throw await erreurGemini(r);
   const j = await r.json();
   const ok = (j.models || []).filter((m) =>
@@ -711,15 +733,15 @@ function extraireJSON(t) {
   return JSON.parse(t.slice(a, b + 1));
 }
 
-async function appelGemini(modele, parts, recherche = false) {
+async function appelGemini(modele, parts, recherche = false, delai = 45000) {
   const corps = { contents: [{ parts }], generationConfig: { temperature: 0.2 } };
   if (recherche) corps.tools = [{ google_search: {} }];
   else corps.generationConfig.responseMimeType = "application/json";
-  const r = await fetch(`${API_GEMINI}/models/${modele}:generateContent`, {
+  const r = await fetchDelai(`${API_GEMINI}/models/${modele}:generateContent`, {
     method: "POST",
     headers: { "Content-Type": "application/json", "x-goog-api-key": S.gemini.cle },
     body: JSON.stringify(corps),
-  });
+  }, delai);
   if (!r.ok) throw await erreurGemini(r);
   const j = await r.json();
   const cand = j.candidates?.[0];
@@ -732,18 +754,19 @@ async function appelGemini(modele, parts, recherche = false) {
 
 const SANS_WEB = "\n\n(La recherche web n'est pas disponible : estime avec tes connaissances et mets \"source\":\"estimation\". Si tu ne connais pas un produit de marque, mets \"kcal\": null et \"source\":\"inconnu\".)";
 
-async function analyserIA(parts, recherche = false) {
+async function analyserIA(parts, recherche = false, etape = () => {}) {
   if (!S.gemini.modeles?.length) { S.gemini.modeles = await listerModeles(S.gemini.cle); sauver(); }
   const ordre = [S.gemini.modele, ...S.gemini.modeles].filter((x, i, t) => x && t.indexOf(x) === i).slice(0, 6);
   S.gemini.sansWeb = S.gemini.sansWeb || {};
   const essais = [];
   let derniere;
-  for (const m of ordre) {
+  for (const [i, m] of ordre.entries()) {
     // Avec recherche web d'abord ; si elle est refusée (hors offre gratuite, limite…), on réessaie sans.
     const webPossible = recherche && S.gemini.sansWeb[m] !== cleJour();
     for (const avecWeb of webPossible ? [true, false] : [false]) {
       const p = recherche && !avecWeb ? [...parts.slice(0, -1), { text: parts.at(-1).text + SANS_WEB }] : parts;
       try {
+        etape(`${avecWeb ? "Recherche internet" : "Calcul"} (essai ${essais.length + 1}, modèle ${i + 1}/${ordre.length})…`);
         const res = await appelGemini(m, p, avecWeb);
         if (S.gemini.modele !== m) S.gemini.modele = m;
         sauver();
@@ -752,6 +775,7 @@ async function analyserIA(parts, recherche = false) {
         derniere = e;
         essais.push({ modele: m, web: avecWeb, status: e.status, detail: e.detail, message: e.message });
         if (cleInvalide(e)) throw e;
+        if (e.status === "réseau") throw erreurFinale(essais, e);
         if (avecWeb) { S.gemini.sansWeb[m] = cleJour(); continue; }
         break;
       }
@@ -761,19 +785,23 @@ async function analyserIA(parts, recherche = false) {
 }
 
 // Vérifie que la clé permet vraiment d'utiliser un modèle, et retient le premier qui marche.
-async function testerIA() {
+async function testerIA(etape = () => {}) {
+  etape("Connexion à Google…");
   S.gemini.modeles = await listerModeles(S.gemini.cle);
   const essais = [];
   let derniere;
-  for (const m of S.gemini.modeles.slice(0, 6)) {
+  const liste = S.gemini.modeles.slice(0, 6);
+  for (const [i, m] of liste.entries()) {
     try {
-      await appelGemini(m, [{ text: 'Réponds uniquement {"aliments":[],"commentaire":"ok"}' }], false);
+      etape(`Essai ${i + 1}/${liste.length} : ${m}…`);
+      await appelGemini(m, [{ text: 'Réponds uniquement {"aliments":[],"commentaire":"ok"}' }], false, 25000);
       S.gemini.modele = m; sauver();
       return m;
     } catch (e) {
       derniere = e;
       essais.push({ modele: m, web: false, status: e.status, detail: e.detail, message: e.message });
       if (cleInvalide(e)) throw e;
+      if (e.status === "réseau") break;
     }
   }
   sauver();
@@ -858,7 +886,7 @@ async function lancerAnalyse(v, construire, source, recherche = false) {
   b.disabled = true; b.innerHTML = `<span class="chargement"></span> ${recherche ? "Je vérifie…" : "Analyse…"}`;
   zone.innerHTML = "";
   try {
-    const res = await analyserIA(construire(), recherche);
+    const res = await analyserIA(construire(), recherche, (txt) => { b.innerHTML = `<span class="chargement"></span> ${esc(txt)}`; });
     b.hidden = true;
     afficherResultatIA(v, zone, res, source);
   } catch (e) {
@@ -1250,7 +1278,7 @@ function lierReglages() {
     tst.disabled = true; tst.innerHTML = '<span class="chargement fonce"></span> Test…';
     const z = $("#ia-test-resultat");
     try {
-      const m = await testerIA();
+      const m = await testerIA((txt) => { tst.innerHTML = `<span class="chargement fonce"></span> ${esc(txt)}`; });
       z.innerHTML = `<div class="carte vert"><p>L'IA marche ✓ (modèle ${esc(m)})</p></div>`;
     } catch (e) {
       z.innerHTML = `<div class="carte alerte"><p>${esc(e.message)}</p>${detailsTechniques(e)}</div>`;

@@ -1,5 +1,5 @@
 // Service worker : l'app fonctionne hors ligne et peut afficher des notifications.
-const CACHE = "nutrition-v3";
+const CACHE = "nutrition-v4";
 const FICHIERS = [
   "./", "index.html", "style.css", "app.js", "aliments.js", "manifest.webmanifest",
   "icons/icone-192.png", "icons/icone-512.png", "icons/icone-maskable-512.png",
